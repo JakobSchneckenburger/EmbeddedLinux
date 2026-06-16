@@ -1,0 +1,7 @@
+config MYDRIVER
+	tristate "My Driver"
+	depends on STAGING
+	default n
+	help
+	  Say Y here to build the mydriver driver into the kernel.
+	  Say M here to build it as a loadable module.
