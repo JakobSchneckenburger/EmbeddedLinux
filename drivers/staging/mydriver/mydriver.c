@@ -1,152 +1,175 @@
-#include <linux/gpio.h>
-#include <linux/init.h>
-#include <linux/kernel.h>
-#include <linux/string.h>
 #include <linux/module.h>
-#include <linux/fs.h>
-#include <linux/cdev.h>
-#include <linux/uaccess.h>
-#include <linux/slab.h>
+#include <linux/kernel.h>
+#include <linux/device.h>
+#include <linux/gpio.h>
+#include <linux/string.h>
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("SchneSchaPfa");
 MODULE_DESCRIPTION("myDriver with GPIO LED control");
 
-
 #define DEVICE_NAME "mydriver"
-#define CLASS_NAME "chrdev"
-static int major = 0;
+#define CLASS_NAME "mydriver"
 
-static struct class* mydriverClass = NULL;
-static struct device* mydriverDevice = NULL;
+static struct class *mydriverClass = NULL;
+static struct device *mydriverDevice = NULL;
 
-static char* kernel_buffer = NULL;
+static int led_green_state;
+static int led_red_state;
 
-
-static ssize_t mydriver_read (struct file* file, char __user* userbuf, size_t len, loff_t* offset)
-{
-	unsigned int msg_len = strlen(kernel_buffer);
-	unsigned int bytes_available_for_read = msg_len - *offset;
-	unsigned int bytes_to_read = min(len, bytes_available_for_read);
-
-	if (*offset >= msg_len) {
-		return 0;
-	}
-
-	if(copy_to_user(userbuf, kernel_buffer + *offset, bytes_to_read) != 0) {
-		return -EFAULT;
-	}
-
-	*offset += bytes_to_read;
-
-
-	return bytes_to_read;
-}
-
-static ssize_t mydriver_write (struct file* file, const char __user* userbuf, size_t len, loff_t* offset)
-{
-	// -1 because need to reserve space for the null terminator
-	if(len > 98) {
-		return -EINVAL;
-	}
-
-	if(copy_from_user(kernel_buffer, userbuf, len) != 0) {
-		return -EFAULT;
-	}
-
-	kernel_buffer[len] = '\0';
-
-	pr_info("mydriver: received: %s\n", kernel_buffer);
-
-	return len;
-}
-
-static int mydriver_open (struct inode* node, struct file* file)
-{
-	pr_info("mydriver: opened\n");
-
-    return 0;
-
-}
-
-
-static int mydriver_release (struct inode* node, struct file* file)
-{
-	pr_info("mydriver: released\n");
-
-    return 0;
-}
-
-
-
-
-
-
-
-
-static struct file_operations fops = 
-{
-	.read = mydriver_read,
-	.write = mydriver_write,
-	.open = mydriver_open,
-	.release = mydriver_release
+enum mydriver_led_gpio {
+    /* LED pin mapping for this board */
+    MYDRIVER_LED_GREEN = 14, /* PA14 */
+    MYDRIVER_LED_RED = 13,   /* PA13 */
 };
 
+static void mydriver_led_set(unsigned int gpio, bool on)
+{
+    if (!gpio_is_valid(gpio))
+        return;
 
+    gpio_set_value(gpio, on ? 1 : 0);
+}
 
+static int mydriver_led_request(unsigned int gpio, const char *name)
+{
+    int ret;
 
+    if (!gpio_is_valid(gpio))
+        return -EINVAL;
+
+    ret = gpio_request(gpio, name);
+    if (ret) {
+        pr_err("mydriver: cannot request GPIO %u for %s: %d", gpio, name, ret);
+        return ret;
+    }
+
+    ret = gpio_direction_output(gpio, 1);
+    if (ret) {
+        pr_err("mydriver: cannot set GPIO %u as output: %d", gpio, ret);
+        gpio_free(gpio);
+        return ret;
+    }
+
+    return 0;
+}
+
+static ssize_t led_green_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    return sprintf(buf, "%s", led_green_state ? "on" : "off");
+}
+
+static ssize_t led_green_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    if (sysfs_streq(buf, "on")) {
+        led_green_state = 1;
+        mydriver_led_set(MYDRIVER_LED_GREEN, false); /* low active */
+    } else if (sysfs_streq(buf, "off")) {
+        led_green_state = 0;
+        mydriver_led_set(MYDRIVER_LED_GREEN, true);
+    } else {
+        return -EINVAL;
+    }
+
+    return count;
+}
+
+static ssize_t led_red_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    return sprintf(buf, "%s", led_red_state ? "on" : "off");
+}
+
+static ssize_t led_red_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
+{
+    if (sysfs_streq(buf, "on")) {
+        led_red_state = 1;
+        mydriver_led_set(MYDRIVER_LED_RED, false); /* low active */
+    } else if (sysfs_streq(buf, "off")) {
+        led_red_state = 0;
+        mydriver_led_set(MYDRIVER_LED_RED, true);
+    } else {
+        return -EINVAL;
+    }
+
+    return count;
+}
+
+static DEVICE_ATTR(led_green, 0664, led_green_show, led_green_store);
+static DEVICE_ATTR(led_red, 0664, led_red_show, led_red_store);
 
 static int __init mydriver_init(void)
 {
-	pr_info("mydriver: Init Function startet");
+    int ret;
 
-	major = register_chrdev(0, DEVICE_NAME, &fops);
-	if (major < 0) {
-		printk(KERN_ALERT "Registering sd failed with %d\n", major);
-		pr_info("mydriver: Registering sd failed with %d\n", major);
-		return major;
-	}
+    pr_info("mydriver: init");
 
-	mydriverClass = class_create(THIS_MODULE, CLASS_NAME);
-	if (IS_ERR(mydriverClass))
-	{
-		pr_info("mydriver: class create failed\n");
-		unregister_chrdev(major, DEVICE_NAME);
-		return -PTR_ERR(mydriverClass);
-	}
+    mydriverClass = class_create(THIS_MODULE, CLASS_NAME);
+    if (IS_ERR(mydriverClass)) {
+        pr_err("mydriver: class creation failed");
+        return PTR_ERR(mydriverClass);
+    }
 
-	mydriverDevice = device_create(mydriverClass, NULL, MKDEV(major, 0), NULL, DEVICE_NAME);
+    mydriverDevice = device_create(mydriverClass, NULL, MKDEV(0, 0), NULL, DEVICE_NAME);
+    if (IS_ERR(mydriverDevice)) {
+        pr_err("mydriver: device creation failed");
+        ret = PTR_ERR(mydriverDevice);
+        class_destroy(mydriverClass);
+        return ret;
+    }
 
-	if (IS_ERR(mydriverDevice)) 
-	{
-		pr_info("mydriver: device create failed\n");
-		class_destroy(mydriverClass);
-    	unregister_chrdev(major, DEVICE_NAME);
-		return -PTR_ERR(mydriverDevice);
-	}
+    ret = device_create_file(mydriverDevice, &dev_attr_led_green);
+    if (ret) {
+        pr_err("mydriver: cannot create led_green sysfs entry");
+        device_destroy(mydriverClass, MKDEV(0, 0));
+        class_destroy(mydriverClass);
+        return ret;
+    }
 
-	kernel_buffer = kmalloc(100, GFP_KERNEL);
-	if (!kernel_buffer) {
-		class_destroy(mydriverClass);
-		unregister_chrdev(major, DEVICE_NAME);
-		pr_info("kmalloc failed");
-		return -ENOMEM;
-	}
-	strcpy(kernel_buffer, "My very long string that is very very long.\0");
+    ret = device_create_file(mydriverDevice, &dev_attr_led_red);
+    if (ret) {
+        pr_err("mydriver: cannot create led_red sysfs entry");
+        device_remove_file(mydriverDevice, &dev_attr_led_green);
+        device_destroy(mydriverClass, MKDEV(0, 0));
+        class_destroy(mydriverClass);
+        return ret;
+    }
 
-	pr_info("mydriver: init successful\n");
+    ret = mydriver_led_request(MYDRIVER_LED_GREEN, "mydriver-green-led");
+    if (ret)
+        pr_warn("mydriver: green LED GPIO not available");
 
-	return 0;
+    ret = mydriver_led_request(MYDRIVER_LED_RED, "mydriver-red-led");
+    if (ret)
+        pr_warn("mydriver: red LED GPIO not available");
+
+    led_green_state = 0;
+    led_red_state = 0;
+    mydriver_led_set(MYDRIVER_LED_GREEN, true);
+    mydriver_led_set(MYDRIVER_LED_RED, true);
+
+    pr_info("mydriver: init successful");
+    return 0;
 }
 
-static void __exit mydriver_exit(void){
-	kfree(kernel_buffer);
-	device_destroy(mydriverClass, MKDEV(major, 0));
-	class_destroy(mydriverClass);
-	unregister_chrdev(major, DEVICE_NAME);
-}
+static void __exit mydriver_exit(void)
+{
+    device_remove_file(mydriverDevice, &dev_attr_led_red);
+    device_remove_file(mydriverDevice, &dev_attr_led_green);
+    device_destroy(mydriverClass, MKDEV(0, 0));
+    class_destroy(mydriverClass);
 
+    if (gpio_is_valid(MYDRIVER_LED_GREEN)) {
+        mydriver_led_set(MYDRIVER_LED_GREEN, true);
+        gpio_free(MYDRIVER_LED_GREEN);
+    }
+
+    if (gpio_is_valid(MYDRIVER_LED_RED)) {
+        mydriver_led_set(MYDRIVER_LED_RED, true);
+        gpio_free(MYDRIVER_LED_RED);
+    }
+
+    pr_info("mydriver: exit driver");
+}
 
 module_init(mydriver_init);
 module_exit(mydriver_exit);
-

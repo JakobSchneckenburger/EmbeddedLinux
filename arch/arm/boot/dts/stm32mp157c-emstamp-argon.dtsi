@@ -85,6 +85,7 @@
 
 	led: gpio_leds {
 		compatible = "gpio-leds";
+		status = "disabled";
 		green {
 			label = "heartbeat";
 			gpios = <&gpioa 14 GPIO_ACTIVE_LOW>;
