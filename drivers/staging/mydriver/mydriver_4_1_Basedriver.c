@@ -8,13 +8,13 @@ MODULE_DESCRIPTION("myDriver");
 
 static int __init mydriver_init(void)
 {
-  pr_info("mydriver: init");
+  pr_info("mydriver: init\n");
   return 0;
 }
 
 static void __exit mydriver_exit(void)
 {
-  pr_info("mydriver: exit");
+  pr_info("mydriver: exit\n");
 }
 
 module_init(mydriver_init);
